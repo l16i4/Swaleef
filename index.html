@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>سوالف</title>
+<link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#14213d;--card:#1f3158;--ink:#f6ead2;--sand:#e9b860;--palm:#3fa27a;--red:#d1495b}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;background:var(--bg);color:var(--ink);font-family:Alexandria,Tahoma,sans-serif}
+main{max-width:560px;height:100%;margin:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font-size:2.4rem;color:var(--sand)}
+p{margin:0}
+#log{flex:1;overflow-y:auto;background:var(--card);border-radius:20px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.m{padding:8px 14px;border-radius:16px;max-width:80%;overflow-wrap:anywhere;background:#31477a;align-self:flex-end}
+.m.me{background:var(--palm);align-self:flex-start}
+.note{align-self:center;opacity:.75;font-size:.85rem;text-align:center}
+.row{display:flex;gap:8px}
+button,input{font:inherit;border:0;border-radius:14px;padding:12px 16px}
+button{background:var(--sand);color:#14213d;font-weight:700;cursor:pointer;flex:1}
+button.stop{background:var(--red);color:#fff}
+button:disabled,input:disabled{opacity:.4}
+input{flex:1;min-width:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>سوالف</h1>
+  <p id="status">دردش مع شخص عشوائي من الشرق الأوسط. للبالغين 18+ فقط.</p>
+  <label id="age"><input type="checkbox" id="ok"> عمري 18 سنة أو أكثر ولن أسيء لأحد</label>
+  <div id="log"><div class="note">لا تشارك اسمك أو رقمك أو صورك مع الغرباء.</div></div>
+  <div class="row"><button id="text">دردشة كتابية</button><button id="voice">محادثة صوتية</button></div>
+  <form class="row" id="form"><input id="box" maxlength="500" placeholder="اكتب رسالتك" disabled><button style="flex:0" id="send" disabled>إرسال</button></form>
+  <div class="row" id="actions" hidden><button id="next">التالي</button><button id="stop" class="stop">إنهاء</button><button id="report" class="stop">إبلاغ</button></div>
+  <audio id="audio" autoplay></audio>
+</main>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const socket = io();
+let mode, pc, mic, pending = [], chain = Promise.resolve();
+
+function add(text, cls) {
+  const d = document.createElement('div');
+  d.className = cls; d.textContent = text;
+  $('log').append(d); $('log').scrollTop = 1e9;
+}
+const status = t => $('status').textContent = t;
+function chatting(on) { $('box').disabled = $('send').disabled = !on; $('report').disabled = !on; }
+function hangup() { pc?.close(); pc = null; pending = []; $('audio').srcObject = null; chatting(false); }
+function find() {
+  hangup(); $('log').textContent = '';
+  status('نبحث لك عن شخص…'); $('actions').hidden = false;
+  socket.emit('find', mode);
+}
+async function start(m) {
+  if (!$('ok').checked) return status('أكّد أن عمرك 18 أو أكثر أولاً.');
+  if (m === 'voice' && !mic) {
+    try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { return status('اسمح للموقع باستخدام الميكروفون ثم حاول مرة أخرى.'); }
+  }
+  mode = m; $('age').hidden = true; find();
+}
+function stop() {
+  socket.emit('stop'); hangup(); $('actions').hidden = true;
+  mic?.getTracks().forEach(t => t.stop()); mic = null;
+  status('انتهت المحادثة.');
+}
+$('text').onclick = () => start('text');
+$('voice').onclick = () => start('voice');
+$('next').onclick = find;
+$('stop').onclick = stop;
+$('report').onclick = () => { socket.emit('report'); add('تم إرسال البلاغ.', 'note'); };
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const t = $('box').value.trim();
+  if (!t) return;
+  socket.emit('msg', t); add(t, 'm me'); $('box').value = '';
+};
+
+socket.on('matched', async d => {
+  chatting(true);
+  status(d.mode === 'voice' ? 'متصل، تكلّم الآن' : 'متصل، سلّم على صاحبك');
+  if (d.mode !== 'voice') return;
+  pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  mic.getTracks().forEach(t => pc.addTrack(t, mic));
+  pc.ontrack = e => $('audio').srcObject = e.streams[0];
+  pc.onicecandidate = e => e.candidate && socket.emit('signal', { ice: e.candidate });
+  if (d.caller) {
+    const p = pc;
+    await p.setLocalDescription(await p.createOffer());
+    socket.emit('signal', { sdp: p.localDescription });
+  }
+});
+socket.on('signal', d => chain = chain.then(async () => {
+  const p = pc;
+  if (!p) return;
+  if (d.sdp) {
+    await p.setRemoteDescription(d.sdp);
+    for (const c of pending.splice(0)) await p.addIceCandidate(c);
+    if (d.sdp.type === 'offer') {
+      await p.setLocalDescription(await p.createAnswer());
+      socket.emit('signal', { sdp: p.localDescription });
+    }
+  } else if (p.remoteDescription) await p.addIceCandidate(d.ice);
+  else pending.push(d.ice);
+}).catch(console.error));
+socket.on('msg', t => add(t, 'm'));
+socket.on('ended', () => { hangup(); status('انتهت المحادثة. اضغط «التالي» لشخص جديد.'); });
+socket.on('connect_error', e => status(e.message));
+socket.on('disconnect', () => { hangup(); status('انقطع الاتصال.'); });
+</script>
+</body>
+</html>
