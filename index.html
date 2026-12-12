@@ -1,116 +1,138 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>سوالف</title>
-<link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;700&display=swap" rel="stylesheet">
+<title>quickfeeling</title>
+<link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;700&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#14213d;--card:#1f3158;--ink:#f6ead2;--sand:#e9b860;--palm:#3fa27a;--red:#d1495b}
+:root{--bg:#f7f4ed;--card:#ece7dc;--ink:#47453f;--me:#cfd8c8;--btn:#8a9a86;--red:#b9877c}
 *{box-sizing:border-box}
-body{margin:0;height:100dvh;background:var(--bg);color:var(--ink);font-family:Alexandria,Tahoma,sans-serif}
-main{max-width:560px;height:100%;margin:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
-h1{margin:0;font-size:2.4rem;color:var(--sand)}
-p{margin:0}
-#log{flex:1;overflow-y:auto;background:var(--card);border-radius:20px;padding:14px;display:flex;flex-direction:column;gap:8px}
-.m{padding:8px 14px;border-radius:16px;max-width:80%;overflow-wrap:anywhere;background:#31477a;align-self:flex-end}
-.m.me{background:var(--palm);align-self:flex-start}
-.note{align-self:center;opacity:.75;font-size:.85rem;text-align:center}
-.row{display:flex;gap:8px}
-button,input{font:inherit;border:0;border-radius:14px;padding:12px 16px}
-button{background:var(--sand);color:#14213d;font-weight:700;cursor:pointer;flex:1}
-button.stop{background:var(--red);color:#fff}
+body{margin:0;height:100dvh;background:var(--bg);color:var(--ink);font:500 14px Quicksand,Tahoma,sans-serif}
+main{max-width:420px;height:100%;margin:auto;padding:14px;display:flex;flex-direction:column;gap:8px;text-align:center}
+h1{margin:0;font-size:1.3rem}
+p{margin:0;min-height:1.4em;font-size:.85rem}
+#log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+.m{padding:6px 11px;border-radius:14px;max-width:78%;overflow-wrap:anywhere;background:var(--card);align-self:flex-start;text-align:start}
+.m.me{background:var(--me);align-self:flex-end}
+.note{align-self:center;opacity:.7;font-size:.75rem}
+.row{display:flex;gap:6px;justify-content:center}
+button,input{font:inherit;border:0;border-radius:999px;padding:7px 14px;background:var(--card);color:var(--ink)}
+button{background:var(--btn);color:#fff;font-weight:700;font-size:.8rem;cursor:pointer}
+button.stop{background:var(--red)}
 button:disabled,input:disabled{opacity:.4}
-input{flex:1;min-width:0}
+input{flex:1;min-width:0;font-size:16px}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <main>
-  <h1>سوالف</h1>
-  <p id="status">دردش مع شخص عشوائي من الشرق الأوسط. للبالغين 18+ فقط.</p>
-  <label id="age"><input type="checkbox" id="ok"> عمري 18 سنة أو أكثر ولن أسيء لأحد</label>
-  <div id="log"><div class="note">لا تشارك اسمك أو رقمك أو صورك مع الغرباء.</div></div>
-  <div class="row"><button id="text">دردشة كتابية</button><button id="voice">محادثة صوتية</button></div>
-  <form class="row" id="form"><input id="box" maxlength="500" placeholder="اكتب رسالتك" disabled><button style="flex:0" id="send" disabled>إرسال</button></form>
-  <div class="row" id="actions" hidden><button id="next">التالي</button><button id="stop" class="stop">إنهاء</button><button id="report" class="stop">إبلاغ</button></div>
+  <h1>quickfeeling</h1>
+  <p id="status"></p>
+  <div id="log"></div>
+  <div class="row" id="starts"><button id="text">Chat</button><button id="voice">Voice</button></div>
+  <div class="row" id="actions" hidden><button id="next">Next</button><button id="stop" class="stop">End</button><button id="report" class="stop">Report</button></div>
+  <form class="row" id="form"><input id="box" dir="auto" maxlength="500" placeholder="Message" disabled><button id="send" disabled>Send</button></form>
   <audio id="audio" autoplay></audio>
 </main>
 <script src="/socket.io/socket.io.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const socket = io();
-let mode, pc, mic, pending = [], chain = Promise.resolve();
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const socket = io({ auth: { id: uid() } });
+let mode, state = 'idle', caller, pc, mic, ice = [], outbox = [], got = new Set(), chain = Promise.resolve();
 
 function add(text, cls) {
   const d = document.createElement('div');
-  d.className = cls; d.textContent = text;
+  d.className = cls; d.dir = 'auto'; d.textContent = text;
   $('log').append(d); $('log').scrollTop = 1e9;
 }
 const status = t => $('status').textContent = t;
-function chatting(on) { $('box').disabled = $('send').disabled = !on; $('report').disabled = !on; }
-function hangup() { pc?.close(); pc = null; pending = []; $('audio').srcObject = null; chatting(false); }
+function ui() {
+  $('box').disabled = $('send').disabled = $('report').disabled = state !== 'chat';
+  $('starts').hidden = state !== 'idle'; $('actions').hidden = state === 'idle';
+}
+function hangup() { pc?.close(); pc = null; ice = []; outbox = []; $('audio').srcObject = null; }
 function find() {
-  hangup(); $('log').textContent = '';
-  status('نبحث لك عن شخص…'); $('actions').hidden = false;
-  socket.emit('find', mode);
+  hangup(); $('log').textContent = ''; state = 'search'; ui();
+  status('Searching…');
+  if (socket.connected) socket.emit('find', mode);
 }
 async function start(m) {
-  if (!$('ok').checked) return status('أكّد أن عمرك 18 أو أكثر أولاً.');
   if (m === 'voice' && !mic) {
     try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch { return status('اسمح للموقع باستخدام الميكروفون ثم حاول مرة أخرى.'); }
+    catch { return status('Allow the microphone and try again'); }
   }
-  mode = m; $('age').hidden = true; find();
+  mode = m; find();
 }
-function stop() {
-  socket.emit('stop'); hangup(); $('actions').hidden = true;
-  mic?.getTracks().forEach(t => t.stop()); mic = null;
-  status('انتهت المحادثة.');
-}
+function ended(t = 'Stranger left') { hangup(); state = 'ended'; ui(); status(t); }
 $('text').onclick = () => start('text');
 $('voice').onclick = () => start('voice');
 $('next').onclick = find;
-$('stop').onclick = stop;
-$('report').onclick = () => { socket.emit('report'); add('تم إرسال البلاغ.', 'note'); };
+$('stop').onclick = () => {
+  socket.emit('stop'); hangup(); state = 'idle'; ui();
+  mic?.getTracks().forEach(t => t.stop()); mic = null;
+  status('Chat ended');
+};
+$('report').onclick = () => { socket.emit('report'); add('Reported', 'note'); };
+
+const deliver = m => { m.at = Date.now(); socket.emit('msg', { id: m.id, text: m.text }, () => outbox = outbox.filter(x => x !== m)); };
+setInterval(() => socket.connected && outbox.filter(m => Date.now() - m.at > 4000).forEach(deliver), 2000);
 $('form').onsubmit = e => {
   e.preventDefault();
-  const t = $('box').value.trim();
-  if (!t) return;
-  socket.emit('msg', t); add(t, 'm me'); $('box').value = '';
+  const text = $('box').value.trim();
+  if (!text || state !== 'chat') return;
+  const m = { id: uid(), text, at: 0 };
+  outbox.push(m); add(text, 'm me'); $('box').value = '';
+  if (socket.connected) deliver(m);
 };
 
-socket.on('matched', async d => {
-  chatting(true);
-  status(d.mode === 'voice' ? 'متصل، تكلّم الآن' : 'متصل، سلّم على صاحبك');
+async function offer(restart) {
+  const p = pc;
+  await p.setLocalDescription(await p.createOffer({ iceRestart: restart }));
+  socket.emit('signal', { sdp: p.localDescription });
+}
+function matched(d) {
+  state = 'chat'; caller = d.caller; ui();
+  status('Connected');
   if (d.mode !== 'voice') return;
   pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   mic.getTracks().forEach(t => pc.addTrack(t, mic));
   pc.ontrack = e => $('audio').srcObject = e.streams[0];
   pc.onicecandidate = e => e.candidate && socket.emit('signal', { ice: e.candidate });
-  if (d.caller) {
-    const p = pc;
-    await p.setLocalDescription(await p.createOffer());
-    socket.emit('signal', { sdp: p.localDescription });
-  }
+  pc.onconnectionstatechange = () => { if (caller && pc?.connectionState === 'failed' && socket.connected) offer(true); };
+  if (caller) offer(false);
+}
+socket.on('matched', matched);
+socket.on('state', s => {
+  if (state === 'search') s ? matched(s) : socket.emit('find', mode);
+  else if (state === 'chat') s ? status('Connected') : ended();
 });
+socket.on('resync', () => { if (pc && caller && pc.connectionState !== 'connected') offer(true); });
 socket.on('signal', d => chain = chain.then(async () => {
   const p = pc;
   if (!p) return;
   if (d.sdp) {
     await p.setRemoteDescription(d.sdp);
-    for (const c of pending.splice(0)) await p.addIceCandidate(c);
+    for (const c of ice.splice(0)) await p.addIceCandidate(c);
     if (d.sdp.type === 'offer') {
       await p.setLocalDescription(await p.createAnswer());
       socket.emit('signal', { sdp: p.localDescription });
     }
   } else if (p.remoteDescription) await p.addIceCandidate(d.ice);
-  else pending.push(d.ice);
+  else ice.push(d.ice);
 }).catch(console.error));
-socket.on('msg', t => add(t, 'm'));
-socket.on('ended', () => { hangup(); status('انتهت المحادثة. اضغط «التالي» لشخص جديد.'); });
-socket.on('connect_error', e => status(e.message));
-socket.on('disconnect', () => { hangup(); status('انقطع الاتصال.'); });
+socket.on('msg', (m, ack) => {
+  ack();
+  if (state === 'chat' && !got.has(m.id)) { got.add(m.id); add(m.text, 'm'); }
+});
+socket.on('ended', () => ended());
+socket.on('connect_error', e => { status(e.message); if (!socket.active) ended(e.message); });
+socket.on('disconnect', why => {
+  if (why === 'io server disconnect') return ended('Disconnected');
+  status('Reconnecting…');
+});
+addEventListener('pagehide', e => { if (!e.persisted) socket.emit('stop'); });
 </script>
 </body>
 </html>
