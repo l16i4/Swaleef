@@ -20,6 +20,15 @@ function ipOf(s) {
   return (fwd ? fwd.split(',')[0].trim() : s.handshake.address).replace('::ffff:', '');
 }
 
+// rough distance from IP location, shown as 10 km ranges
+function distance(a, b) {
+  if (!a || !b) return null;
+  const r = x => x * Math.PI / 180;
+  const h = Math.sin(r(b[0] - a[0]) / 2) ** 2 + Math.cos(r(a[0])) * Math.cos(r(b[0])) * Math.sin(r(b[1] - a[1]) / 2) ** 2;
+  const low = Math.floor(12742 * Math.asin(Math.sqrt(h)) / 10) * 10;
+  return low ? low + '–' + (low + 10) + ' km' : 'under 10 km';
+}
+
 io.use((s, next) => {
   const ip = ipOf(s);
   const geo = geoip.lookup(ip);
@@ -28,7 +37,7 @@ io.use((s, next) => {
   if (typeof id !== 'string' || id.length < 20 || id.length > 64) return next(new Error('Please refresh the page.'));
   if ((banned.get(ip) || 0) > Date.now()) return next(new Error('You are temporarily banned.'));
   if (!local && !(geo && ALLOWED.has(geo.country))) return next(new Error('Only available in the Middle East.'));
-  s.data = { ip, id };
+  s.data = { ip, id, ll: geo?.ll };
   next();
 });
 
@@ -48,30 +57,34 @@ function leave(u) {
   if (p) { p.partner = null; send(p, 'ended'); }
 }
 
+const online = () => io.emit('online', [...users.values()].filter(x => x.socket).length);
+
 io.on('connection', s => {
   const { id, ip } = s.data;
   let u = users.get(id);
   if (!u) users.set(id, u = { ip, partner: null, inbox: [], blocked: new Set(), seen: new Set(), times: [] });
   clearTimeout(u.timer);
   const old = u.socket;
-  u.socket = s; u.ip = ip;
+  u.socket = s; u.ip = ip; u.ll = s.data.ll;
   old?.disconnect();
+  online();
 
-  s.emit('state', u.partner ? { mode: u.mode, caller: u.caller } : null);
+  s.emit('state', u.partner ? { mode: u.mode, caller: u.caller, partner: u.partner.gender, km: distance(u.ll, u.partner.ll) } : null);
   flush(u);
   if (u.partner) { send(u, 'resync'); send(u.partner, 'resync'); }
 
-  s.on('find', mode => {
+  s.on('find', (mode, gender) => {
     if (!waiting[mode]) return;
     leave(u);
+    u.gender = gender === 'girl' ? 'girl' : 'boy';
     const q = waiting[mode];
     const i = q.findIndex(o => !u.blocked.has(o.ip) && !o.blocked.has(u.ip));
     if (i < 0) return q.push(u);
     const o = q.splice(i, 1)[0];
     u.partner = o; o.partner = u;
     u.mode = o.mode = mode; u.caller = true; o.caller = false;
-    send(u, 'matched', { mode, caller: true });
-    send(o, 'matched', { mode, caller: false });
+    send(u, 'matched', { mode, caller: true, partner: o.gender, km: distance(u.ll, o.ll) });
+    send(o, 'matched', { mode, caller: false, partner: u.gender, km: distance(u.ll, o.ll) });
   });
   s.on('msg', (m, ack) => {
     if (typeof ack !== 'function' || typeof m?.text !== 'string' || typeof m.id !== 'string') return;
@@ -98,6 +111,7 @@ io.on('connection', s => {
   s.on('disconnect', () => {
     if (u.socket !== s) return;
     u.socket = null;
+    online();
     unqueue(u);
     u.timer = setTimeout(() => { leave(u); users.delete(id); }, GRACE);
   });

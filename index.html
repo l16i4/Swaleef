@@ -20,6 +20,8 @@ p{margin:0;min-height:1.4em;font-size:.85rem}
 button,input{font:inherit;border:0;border-radius:999px;padding:7px 14px;background:var(--card);color:var(--ink)}
 button{background:var(--btn);color:#fff;font-weight:700;font-size:.8rem;cursor:pointer}
 button.stop{background:var(--red)}
+#gender button{background:var(--card);color:var(--ink)}
+#gender button.on{background:var(--me)}
 button:disabled,input:disabled{opacity:.4}
 input{flex:1;min-width:0;font-size:16px}
 [hidden]{display:none!important}
@@ -28,7 +30,9 @@ input{flex:1;min-width:0;font-size:16px}
 <body>
 <main>
   <h1>quickfeeling</h1>
+  <p id="online"></p>
   <p id="status"></p>
+  <div class="row" id="gender"><button data-g="boy">Boy</button><button data-g="girl">Girl</button></div>
   <div id="log"></div>
   <div class="row" id="starts"><button id="text">Chat</button><button id="voice">Voice</button></div>
   <div class="row" id="actions" hidden><button id="next">Next</button><button id="stop" class="stop">End</button><button id="report" class="stop">Report</button></div>
@@ -40,7 +44,7 @@ input{flex:1;min-width:0;font-size:16px}
 const $ = id => document.getElementById(id);
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const socket = io({ auth: { id: uid() } });
-let mode, state = 'idle', caller, pc, mic, ice = [], outbox = [], got = new Set(), chain = Promise.resolve();
+let gender, label = 'Connected', mode, state = 'idle', caller, pc, mic, ice = [], outbox = [], got = new Set(), chain = Promise.resolve();
 
 function add(text, cls) {
   const d = document.createElement('div');
@@ -50,15 +54,21 @@ function add(text, cls) {
 const status = t => $('status').textContent = t;
 function ui() {
   $('box').disabled = $('send').disabled = $('report').disabled = state !== 'chat';
-  $('starts').hidden = state !== 'idle'; $('actions').hidden = state === 'idle';
+  $('starts').hidden = $('gender').hidden = state !== 'idle'; $('actions').hidden = state === 'idle';
 }
 function hangup() { pc?.close(); pc = null; ice = []; outbox = []; $('audio').srcObject = null; }
 function find() {
   hangup(); $('log').textContent = ''; state = 'search'; ui();
   status('Searching…');
-  if (socket.connected) socket.emit('find', mode);
+  if (socket.connected) socket.emit('find', mode, gender);
 }
+document.querySelectorAll('#gender button').forEach(b => b.onclick = () => {
+  gender = b.dataset.g;
+  document.querySelectorAll('#gender button').forEach(x => x.classList.toggle('on', x === b));
+  status('');
+});
 async function start(m) {
+  if (!gender) return status('Choose Boy or Girl');
   if (m === 'voice' && !mic) {
     try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); }
     catch { return status('Allow the microphone and try again'); }
@@ -94,7 +104,8 @@ async function offer(restart) {
 }
 function matched(d) {
   state = 'chat'; caller = d.caller; ui();
-  status('Connected');
+  label = 'Connected · ' + (d.partner === 'girl' ? 'Girl' : 'Boy') + (d.km ? ' · ' + d.km : '');
+  status(label);
   if (d.mode !== 'voice') return;
   pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   mic.getTracks().forEach(t => pc.addTrack(t, mic));
@@ -104,9 +115,10 @@ function matched(d) {
   if (caller) offer(false);
 }
 socket.on('matched', matched);
+socket.on('online', n => $('online').textContent = n + ' online');
 socket.on('state', s => {
-  if (state === 'search') s ? matched(s) : socket.emit('find', mode);
-  else if (state === 'chat') s ? status('Connected') : ended();
+  if (state === 'search') s ? matched(s) : socket.emit('find', mode, gender);
+  else if (state === 'chat') s ? status(label) : ended();
 });
 socket.on('resync', () => { if (pc && caller && pc.connectionState !== 'connected') offer(true); });
 socket.on('signal', d => chain = chain.then(async () => {
